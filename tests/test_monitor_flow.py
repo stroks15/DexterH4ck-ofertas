@@ -103,6 +103,28 @@ class AlertRulesTests(unittest.TestCase):
         with patch("core.ai_reparador.reparar_url", side_effect=lambda u, *a, **k: u):
             self.assertEqual(mon.procesar_candidatos([item], {}), [])
 
+    def test_search_url_no_se_publica_como_ficha_de_producto(self):
+        # Una URL de búsqueda o de Clips no puede quedar como url principal:
+        # se intenta reparar y, si sigue sin ser directa, se descarta con log.
+        for url in (
+            "https://www.walmart.com.mx/search?q=television",
+            "https://www.mercadolibre.com.mx/clips/?item_id=MLM4121479364",
+            "https://www.walmart.com.mx/catalogo/ofertas",
+        ):
+            item = _item(50, 1000)
+            item["url"] = url
+            with patch("core.ai_reparador.reparar_url", side_effect=lambda u, *a, **k: u):
+                self.assertEqual(mon.procesar_candidatos([item], {}), [], url)
+
+    def test_fuente_fisica_conserva_url_de_evidencia(self):
+        # Excepción: las fuentes FÍSICAS no tienen ficha online; su URL es
+        # evidencia de sucursal y no se les exige link directo.
+        item = _item(50, 1000)
+        item["tipo_fuente"] = "FISICA"
+        item["url"] = "https://example.com/evidencia-sucursal"
+        with patch.object(mon.supabase_history, "ya_enviada", return_value=False):
+            self.assertEqual(len(mon.procesar_candidatos([item], {})), 1)
+
 
 class TelegramTests(unittest.TestCase):
     def test_uses_real_api_host_and_reports_failure_honestly(self):
