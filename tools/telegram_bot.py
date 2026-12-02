@@ -33,22 +33,33 @@ def clean_product_url(value: str) -> str | None:
 
 
 def rango_descuento(discount: float) -> tuple[str, str]:
+    """Nivel visual por porcentaje. El segundo valor es el nombre del nivel.
+
+    95-99: LIQUIDACIÓN EXTREMA · 90-94: OFERTA BOMBA · 70-89: GRAN OFERTA ·
+    50-69: OFERTA · sin descuento demostrable: PRECIO VERIFICADO, SIN REFERENCIA.
+    """
     if 95 <= discount <= 99:
-        return "💣", "DIAMANTE"
+        return "💣🔴", "LIQUIDACIÓN EXTREMA"
     if 90 <= discount <= 94:
-        return "⚡", "ORO"
+        return "⚡", "OFERTA BOMBA"
     if 70 <= discount <= 89:
-        return "🔥", "PLATA"
+        return "🟠🔥", "GRAN OFERTA"
     if 50 <= discount <= 69:
-        return "🏷️", "BRONCE"
-    return "🏷️", "OFERTA"
+        return "🟢", "OFERTA"
+    return "🟡", "PRECIO VERIFICADO, SIN REFERENCIA"
 
 
 def format_alert(alert: dict) -> str:
-    """Build the requested tiered alert using Telegram MarkdownV2 safely."""
+    """Build the requested tiered alert using Telegram MarkdownV2 safely.
+
+    El nivel lo decide el porcentaje real (o la ausencia de referencia):
+    nunca se inventa un porcentaje. Cada mensaje lleva título, tienda,
+    precio actual, precio anterior y ahorro cuando existen, puntuación y
+    link directo al producto.
+    """
     item = alert.get("item") or {}
     discount = int(round(float(alert.get("descuento") or 0)))
-    emoji, _ = rango_descuento(discount)
+    emoji, nivel = rango_descuento(discount)
     store = escape_markdown(item.get("tienda") or "Tienda").upper()
     title = escape_markdown(item.get("titulo") or item.get("name") or "Producto")
     brand = escape_markdown(item.get("marca") or item.get("brand") or "Sin especificar")
@@ -69,18 +80,24 @@ def format_alert(alert: dict) -> str:
     previous_text = escape_markdown(f"${previous:,.2f}")
 
     lines = [
-        f"{emoji} *¡LIQUIDACIÓN DETECTADA EN {store}\\!*",
+        f"{emoji} *¡{nivel} EN {store}\\!*",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━",
         f"📦 *Producto:* {title}",
         f"🏷️ *Marca:* {brand} {separator} 🗂️ *Categoría:* {category}",
     ]
     if previous > current > 0:
+        ahorro = previous - current
         lines.append(f"💰 *Precio Actual:* {current_text} {separator} ❌ *Antes:* {previous_text}")
+        lines.append(f"💸 *Ahorras:* {escape_markdown(f'${ahorro:,.2f}')} MXN")
     else:
         lines.append(f"💰 *Precio Actual:* {current_text}")
     if 50 <= discount <= 99:
         status = "CALCULADO CON LOS PRECIOS RECIBIDOS" if verified_discount else "(REPORTADO POR LA FUENTE)"
         lines.append(f"📉 *Descuento:* {discount}% {status}")
+    else:
+        # Sin precio anterior no hay porcentaje que mostrar: se dice así,
+        # en lugar de publicar un "DESCUENTO NO COMPARABLE" sin contexto.
+        lines.append("🟡 *Precio verificado, sin referencia para calcular el descuento\\.*")
 
     extreme = alert.get("precio_extremo") or {}
     if extreme.get("publicable_como_extremo"):
@@ -89,7 +106,7 @@ def format_alert(alert: dict) -> str:
 
     lines.extend([
         "",
-        f"🔗 [Ver Oferta en la Tienda]({safe_url})",
+        f"🔗 [Ver producto]({safe_url})",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━",
         f"⚙️ _Score del Detector: {score} pts_",
     ])
