@@ -12,14 +12,18 @@ descuento localmente.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import logging
 import os
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
+from core.product_identifiers import extract_mercadolibre_id
 from core.source_resilience import SourceCircuit
 
 LOG = logging.getLogger("mercado_libre_api")
@@ -139,6 +143,80 @@ class MercadoLibreApi:
             return current, reference
         return standard, None
 
+    def get_item(self, item_id: str) -> dict[str, Any] | None:
+        """Resuelve un ítem por su ID (GET /items/{id}, público, sin token).
+
+        Es el camino que faltaba para los enlaces compartidos (Clips, meli.la):
+        discover() solo busca por categoría y nunca consulta un ID concreto.
+        Devuelve el mismo dict que discover() o None si no se pudo resolver.
+        Nunca inventa título, precio ni descuento: sin datos, no hay candidato.
+        """
+        raw = str(item_id or "").strip().upper().replace("-", "").replace("_", "")
+        if not raw.startswith("MLM"):
+            raw = f"MLM{raw}" if raw.isdigit() else raw
+        if not raw.startswith("MLM") or not raw[3:].isdigit():
+            return None
+        if not self.circuit.can_continue():
+            LOG.info("[MELI API] fuente pausada este ciclo: %s", self.circuit.reason)
+            return None
+        response = self._get(f"/items/{raw}", {})
+        if response is None or response.status_code >= 400:
+            LOG.warning("[MELI API] get_item %s HTTP=%s", raw, response.status_code if response is not None else "network")
+            return None
+        try:
+            item = response.json()
+        except ValueError:
+            LOG.warning("[MELI API] get_item %s: JSON inválido", raw)
+            return None
+        if not isinstance(item, dict):
+            return None
+
+        pictures = item.get("pictures") or []
+        imagen = ""
+        if pictures and isinstance(pictures[0], dict):
+            imagen = str(pictures[0].get("secure_url") or pictures[0].get("url") or "")
+        if not imagen:
+            imagen = str(item.get("thumbnail") or "")
+
+        current = _num(item.get("price"))
+        reference = _num(item.get("original_price"))
+        api_source = "mercadolibre_item"
+        if self.token:
+            api_current, api_reference = self._price_reference(raw)
+            if api_current is not None:
+                # Pareja atómica de /prices: no mezclar con original_price de /items.
+                current = api_current
+                reference = api_reference
+                api_source = "mercadolibre_prices"
+
+        url = str(item.get("permalink") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not url or not title or current is None:
+            return None
+        discount = _discount(current, reference)
+        official_id = _official_store_id(item)
+        score = min(100, discount + (15 if official_id else 0))
+        return {
+            "id": raw,
+            "item_id": raw,
+            "nombre": title,
+            "titulo": title,
+            "marca": _brand(item),
+            "precio_actual": current,
+            "precio_anterior": reference,
+            "descuento": discount,
+            "url": url,
+            "score": score,
+            "puntuacion": score,
+            "es_bomba": discount >= 90,
+            "tienda": "Mercado Libre MX",
+            "categoria": item.get("category_id") or "",
+            "imagen": imagen,
+            "official_store_id": official_id,
+            "origen_link": "mercadolibre_item",
+            "api": api_source,
+        }
+
     def search(self, query: str) -> list[dict[str, Any]]:
         if not self.circuit.can_continue():
             LOG.info("[MELI API] fuente pausada este ciclo: %s", self.circuit.reason)
@@ -235,6 +313,9 @@ class MercadoLibreApi:
                         "es_bomba": discount >= 90,
                         "tienda": "Mercado Libre MX",
                         "categoria": item.get("category_id") or "",
+                        # La búsqueda ya trae la miniatura; antes se perdía aquí y
+                        # la alerta salía sin foto aunque el monitor ya sabe enviarla.
+                        "imagen": item.get("thumbnail") or "",
                         "official_store_id": official_id,
                         "origen_link": "mercadolibre_api",
                         "api": api_source,
@@ -248,6 +329,45 @@ class MercadoLibreApi:
             self.official_only,
         )
         return results
+
+
+def _id_desde_context_clips(url: str) -> str:
+    """El parámetro ?context= de un link de Clips es JSON en base64 con el item_id.
+
+    Solo se usa como respaldo cuando extract_mercadolibre_id() no encontró el
+    ID en el path ni en el query (?item_id=MLM...).
+    """
+    try:
+        query = parse_qs(urlparse(str(url or "")).query)
+        raw = (query.get("context") or [""])[0]
+        if not raw:
+            return ""
+        padded = raw + "=" * (-len(raw) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8", "ignore"))
+        contents = data.get("contents") or []
+        for entry in contents:
+            item_id = str((entry or {}).get("item_id") or "")
+            if item_id:
+                return item_id.upper()
+    except (ValueError, binascii.Error, UnicodeDecodeError, AttributeError, TypeError):
+        return ""
+    return ""
+
+
+def resolver_link_clips(url: str, client: MercadoLibreApi | None = None) -> dict[str, Any] | None:
+    """Convierte un link de Mercado Libre Clips (o cualquier URL con MLM...)
+    en el candidato del producto, vía GET /items/{id}.
+
+    Un link de Clips no trae título, precio ni foto: todo eso se obtiene de la
+    API. Si no se resuelve, devuelve None y el link simplemente no entra.
+    """
+    value = str(url or "").strip()
+    if not value:
+        return None
+    item_id = extract_mercadolibre_id(value) or _id_desde_context_clips(value)
+    if not item_id:
+        return None
+    return (client or MercadoLibreApi()).get_item(item_id)
 
 
 def buscar_liquidaciones_meli(categoria_o_termino: str = "tecnologia") -> list[dict[str, Any]]:
