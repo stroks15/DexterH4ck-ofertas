@@ -71,7 +71,12 @@ class WalmartGraphQLParser:
                 if any(k in texto for k in ("liquidacion", "liquidación", "outlet", "remate")):
                     score += 10
 
-                if descuento < 50:
+                # RADAR: el parser deja pasar desde 30% para que el historial
+                # registre precio_maximo y se detecten las caídas antes. La
+                # decisión de PUBLICAR sigue en monitor_ofertas (MIN_DESCUENTO
+                # = 50), así que por debajo de 50% nada se publica. Bodega
+                # reutiliza este parser y hereda el mismo radar.
+                if descuento < 30:
                     continue
 
                 productos.append(
