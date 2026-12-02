@@ -1,0 +1,20 @@
+# Links manuales para el monitor de ofertas (uno por línea).
+# ---------------------------------------------------------------------------
+# Pega aquí un link de Mercado Libre compartido por la comunidad (por ejemplo
+# un link de Clips) y el monitor lo resolverá a producto vía GET /items/{id}
+# y lo alimentará al pipeline normal de candidatos en el siguiente ciclo.
+#
+# Reglas:
+# - Las líneas vacías y las que empiezan con # se ignoran.
+# - Solo se resuelven links de Mercado Libre con un ID MLM... (en el path,
+#   en ?item_id= o en el ?context= base64 de Clips).
+# - El candidato pasa por TODAS las reglas del pipeline: descuento 50-99%,
+#   link directo, título y deduplicación. Un link sin precio anterior
+#   demostrable NO se publica como oferta, pero queda registrado en el
+#   historial como precio_maximo para detectar su próxima bajada.
+# - Si el archivo está vacío (como ahora), el monitor se comporta
+#   exactamente igual que antes: esta vía no hace nada.
+#
+# Ejemplos (comentados, no se procesan):
+# https://www.mercadolibre.com.mx/clips/?id=MLM4121479364&item_id=MLM4121479364
+# https://articulo.mercadolibre.com.mx/MLM-4121479364-producto-de-ejemplo

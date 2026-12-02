@@ -39,6 +39,7 @@ logger = logging.getLogger("DexterH4ck.Orchestrator")
 MIN_DESCUENTO = 50
 MAX_DESCUENTO = 99
 HISTORIAL_FILE = "historial_ofertas.json"
+LINKS_MANUALES_FILE = "links_manuales.txt"
 MAX_HISTORIAL = 10000
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
@@ -174,7 +175,7 @@ def es_enlace_producto_directo(url):
     if not host or host in ("t.me", "telegram.me", "google.com", "www.google.com"):
         return False
     if any(
-        x in path for x in ("/search", "/buscar", "/ofertas", "/oferta", "/catalogo", "/marcas", "/home", "/social/")
+        x in path for x in ("/search", "/buscar", "/ofertas", "/oferta", "/catalogo", "/marcas", "/home", "/social/", "/clips", "/shorts")
     ):
         return False
     patrones_por_tienda = {
@@ -895,13 +896,40 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
                 continue
             item = dict(original)
             url = str(item.get("url") or "").strip()
+            url_reparada = False
             if not es_enlace_valido_sin_error(url):
                 try:
                     from core.ai_reparador import reparar_url
                     url = str(reparar_url(url, item.get("tienda", ""), str(item.get("titulo", ""))) or "").strip()
+                    url_reparada = True
                 except Exception as exc:
                     logger.debug("reparar_url no disponible: %s", exc)
                 if not es_enlace_valido_sin_error(url):
+                    logger.warning(
+                        "[URL INVÁLIDA] Candidato descartado: %s | %s",
+                        url[:120], str(item.get("titulo") or "")[:60],
+                    )
+                    continue
+            # La URL principal DEBE ser la ficha del producto, no una búsqueda
+            # general ni una página de Clips. Antes solo se exigía para precios
+            # <= $10; ahora se exige a todos. Las fuentes FÍSICAS quedan fuera:
+            # su URL es evidencia de sucursal, no ficha online.
+            # (reparar_url nunca convierte una búsqueda en ficha: si no hay
+            # corrección segura devuelve la misma URL y el candidato se descarta.)
+            if str(item.get("tipo_fuente") or "").upper() != "FISICA" and not es_enlace_producto_directo(url):
+                if not url_reparada:
+                    try:
+                        from core.ai_reparador import reparar_url
+                        reparada = str(reparar_url(url, item.get("tienda", ""), str(item.get("titulo", ""))) or "").strip()
+                        if reparada and es_enlace_valido_sin_error(reparada):
+                            url = reparada
+                    except Exception as exc:
+                        logger.debug("reparar_url no disponible: %s", exc)
+                if not es_enlace_producto_directo(url):
+                    logger.warning(
+                        "[URL NO DIRECTA] Candidato descartado (búsqueda/clips, no ficha): %s | %s",
+                        url[:120], str(item.get("titulo") or "")[:60],
+                    )
                     continue
             titulo = limpiar_titulo_producto(item.get("titulo") or item.get("name") or item.get("nombre"), url)
             if not titulo:
@@ -1090,6 +1118,55 @@ def _historial_ilegible() -> bool:
         return True
 
 
+def leer_links_manuales(ruta: str = LINKS_MANUALES_FILE) -> list:
+    """Lee links_manuales.txt: una URL por línea; vacías y # se ignoran."""
+    try:
+        with open(ruta, "r", encoding="utf-8") as archivo:
+            return [linea.strip() for linea in archivo if linea.strip() and not linea.strip().startswith("#")]
+    except OSError:
+        return []
+
+
+def cargar_candidatos_manuales(ruta: str = LINKS_MANUALES_FILE) -> list:
+    """Resuelve los links manuales a candidatos de Mercado Libre.
+
+    Vía aislada: solo se ejecuta si el archivo tiene líneas. Cada link se
+    resuelve con resolver_link_clips() (GET /items/{id}) y el candidato
+    resultante entra al pipeline NORMAL de procesar_candidatos(), con sus
+    reglas intactas (50-99%, link directo, deduplicación). Un link sin
+    referencia de descuento no se publica, pero procesar_candidatos() lo
+    registra en el historial como precio_maximo para su próxima bajada.
+    Si el archivo está vacío o falta, devuelve [] y nada cambia.
+    """
+    links = leer_links_manuales(ruta)
+    if not links:
+        return []
+    try:
+        from scrapers.mercado_libre_api import resolver_link_clips
+    except ImportError as exc:
+        logger.warning("Links manuales: no se pudo importar el resolver de ML (%s).", type(exc).__name__)
+        return []
+    candidatos = []
+    for link in links:
+        try:
+            candidato = resolver_link_clips(link)
+        except Exception as exc:
+            logger.warning("Links manuales: %s no se resolvió (%s).", link[:80], type(exc).__name__)
+            continue
+        if candidato:
+            candidatos.append(candidato)
+            logger.info(
+                "Links manuales: %s -> %s ($%.2f).",
+                candidato.get("item_id"),
+                str(candidato.get("titulo") or "")[:60],
+                _num(candidato.get("precio_actual")),
+            )
+        else:
+            logger.warning("Links manuales: sin resolver (sin ID MLM o API no disponible): %s", link[:80])
+    logger.info("Links manuales: %d de %d links resueltos a candidatos.", len(candidatos), len(links))
+    return candidatos
+
+
 def main() -> int:
     faltantes = [v for v in VARIABLES_OPCIONALES if not os.environ.get(v, "").strip()]
     if faltantes:
@@ -1107,6 +1184,9 @@ def main() -> int:
     except Exception as exc:
         logger.warning("No se pudo reiniciar el contador de proxy (%s).", type(exc).__name__)
     candidatos = ejecutar_orquestacion_paralela()
+    # Links manuales (links_manuales.txt): vía aislada, solo si hay líneas.
+    # No toca discover() ni las búsquedas; alimenta el pipeline normal.
+    candidatos.extend(cargar_candidatos_manuales())
     reporte = ULTIMO_REPORTE_FUENTES
     try:
         with open(MONITOR_HEALTH_FILE, "w", encoding="utf-8") as fh:

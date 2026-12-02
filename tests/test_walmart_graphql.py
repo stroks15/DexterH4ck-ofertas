@@ -44,6 +44,22 @@ class WalmartGraphQLTests(unittest.TestCase):
         self.assertFalse(row["es_bomba"])  # 50 % no es bomba; las terminaciones .01 ya no puntúan online
         self.assertEqual(row["tienda"], "Walmart MX")
 
+    def test_radar_deja_pasar_desde_30_porciento_sin_publicar(self):
+        # El parser es solo radar desde 30%: el candidato llega al historial
+        # para registrar precio_maximo; la publicación sigue exigiendo 50%.
+        payload = {
+            "data": {"search": {"products": [
+                {"id": "200", "name": "Producto 30 por ciento", "brand": "Marca",
+                 "canonicalUrl": "/ip/producto/200",
+                 "priceInfo": {"currentPrice": {"price": 700}, "wasPrice": {"price": 1000}}},
+                {"id": "201", "name": "Producto 29 por ciento", "brand": "Marca",
+                 "canonicalUrl": "/ip/producto/201",
+                 "priceInfo": {"currentPrice": {"price": 710}, "wasPrice": {"price": 1000}}},
+            ]}}
+        }
+        rows = WalmartGraphQLParser().parsear_respuesta_busqueda(payload)
+        self.assertEqual([r["descuento"] for r in rows], [30])
+
     def test_bodega_cambia_dominio_y_tienda(self):
         rows = BodegaGraphQLParser().parsear_respuesta_busqueda(PAYLOAD)
         self.assertEqual(len(rows), 1)

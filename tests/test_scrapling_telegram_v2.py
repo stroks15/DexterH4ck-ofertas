@@ -15,14 +15,26 @@ from tools.telegram_bot import clean_product_url, format_alert, rango_descuento
 
 class TierTests(unittest.TestCase):
     def test_tier_emoji_ranges(self):
-        self.assertEqual(rango_descuento(50)[0], "🏷️")
-        self.assertEqual(rango_descuento(69)[0], "🏷️")
-        self.assertEqual(rango_descuento(70)[0], "🔥")
-        self.assertEqual(rango_descuento(89)[0], "🔥")
-        self.assertEqual(rango_descuento(90)[0], "⚡")
-        self.assertEqual(rango_descuento(94)[0], "⚡")
-        self.assertEqual(rango_descuento(95)[0], "💣")
-        self.assertEqual(rango_descuento(99)[0], "💣")
+        # Niveles reconstruidos (rama mejora-deteccion-liquidaciones): el nombre
+        # del nivel ahora es el del porcentaje, no DIAMANTE/ORO/PLATA/BRONCE.
+        self.assertEqual(rango_descuento(50), ("🟢", "OFERTA"))
+        self.assertEqual(rango_descuento(69), ("🟢", "OFERTA"))
+        self.assertEqual(rango_descuento(70), ("🟠🔥", "GRAN OFERTA"))
+        self.assertEqual(rango_descuento(89), ("🟠🔥", "GRAN OFERTA"))
+        self.assertEqual(rango_descuento(90), ("⚡", "OFERTA BOMBA"))
+        self.assertEqual(rango_descuento(94), ("⚡", "OFERTA BOMBA"))
+        self.assertEqual(rango_descuento(95), ("💣🔴", "LIQUIDACIÓN EXTREMA"))
+        self.assertEqual(rango_descuento(99), ("💣🔴", "LIQUIDACIÓN EXTREMA"))
+        self.assertEqual(rango_descuento(0), ("🟡", "PRECIO VERIFICADO, SIN REFERENCIA"))
+
+    def test_sin_referencia_no_inventa_porcentaje(self):
+        alert = {"item": {"tienda": "Walmart MX", "titulo": "Producto sin referencia", "brand": "Genérica",
+                           "category": "General", "url": "https://www.walmart.com.mx/ip/x/123"},
+                 "actual": 5579, "referencia": 0, "descuento": 0, "evaluacion": {"puntuacion": 10}}
+        text = format_alert(alert)
+        self.assertIn("PRECIO VERIFICADO, SIN REFERENCIA", text)
+        self.assertIn("$5,579\\.00", text)
+        self.assertNotIn("DESCUENTO NO COMPARABLE", text)
 
     def test_clean_url_rejects_unresolved_markers(self):
         self.assertIsNone(clean_product_url("https://shop.mx/p/null"))
@@ -35,12 +47,13 @@ class TierTests(unittest.TestCase):
                            "category": "Tecnología", "url": "https://www.walmart.com.mx/ip/tv/123"},
                  "actual": 99, "referencia": 2000, "descuento": 95, "evaluacion": {"puntuacion": 92}}
         text = format_alert(alert)
-        self.assertTrue(text.startswith("💣 *¡LIQUIDACIÓN"))
+        self.assertTrue(text.startswith("💣🔴 *¡LIQUIDACIÓN EXTREMA"))
         self.assertIn("*Descuento:* 95% CALCULADO CON LOS PRECIOS RECIBIDOS", text)
         self.assertIn("$2,000\\.00", text)
-        self.assertIn("[Ver Oferta en la Tienda]", text)
+        self.assertIn("[Ver producto]", text)
         self.assertIn("\\|", text)
         self.assertIn("$99\\.00", text)
+        self.assertIn("$1,901\\.00", text)  # ahorro = 2000 - 99
 
 
 class ScoreFormulaTests(unittest.TestCase):

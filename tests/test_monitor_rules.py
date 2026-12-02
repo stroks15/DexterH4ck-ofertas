@@ -28,6 +28,18 @@ class TestMonitorRules(unittest.TestCase):
         self.assertEqual(reference, 1000)
         self.assertEqual(discount, 90)
 
+    def test_history_maximo_es_referencia_sin_precio_anterior(self):
+        # Punto 6: ya existía en calcular_datos; este test lo fija. Sin
+        # precio anterior de la fuente, el precio_maximo del historial sirve
+        # de referencia (con sanitizer: gramajes no valen, ver test_price_sanitizer).
+        actual, reference, discount = calcular_datos(
+            {"precio_actual": 100, "precio_anterior": None},
+            {"precio_maximo": 1000},
+        )
+        self.assertEqual((actual, reference, discount), (100.0, 1000.0, 90))
+        # Sin historial tampoco hay referencia: no se inventa descuento.
+        self.assertEqual(calcular_datos({"precio_actual": 100}, {}), (100.0, 0.0, 0))
+
 
     def test_alerta_critica_persiste_json_y_supabase_tras_envio(self):
         item = {
