@@ -36,7 +36,8 @@ def rango_descuento(discount: float) -> tuple[str, str]:
     """Nivel visual por porcentaje. El segundo valor es el nombre del nivel.
 
     95-99: LIQUIDACIÓN EXTREMA · 90-94: OFERTA BOMBA · 70-89: GRAN OFERTA ·
-    50-69: OFERTA · sin descuento demostrable: PRECIO VERIFICADO, SIN REFERENCIA.
+    50-69: OFERTA · 30-49: REVISIÓN (solo carril de rescate, nunca el
+    canal principal) · sin descuento demostrable: PRECIO VERIFICADO, SIN REFERENCIA.
     """
     if 95 <= discount <= 99:
         return "💣🔴", "LIQUIDACIÓN EXTREMA"
@@ -46,6 +47,8 @@ def rango_descuento(discount: float) -> tuple[str, str]:
         return "🟠🔥", "GRAN OFERTA"
     if 50 <= discount <= 69:
         return "🟢", "OFERTA"
+    if 30 <= discount <= 49:
+        return "🔎", "REVISIÓN"
     return "🟡", "PRECIO VERIFICADO, SIN REFERENCIA"
 
 
@@ -91,7 +94,7 @@ def format_alert(alert: dict) -> str:
         lines.append(f"💸 *Ahorras:* {escape_markdown(f'${ahorro:,.2f}')} MXN")
     else:
         lines.append(f"💰 *Precio Actual:* {current_text}")
-    if 50 <= discount <= 99:
+    if 30 <= discount <= 99:
         status = "CALCULADO CON LOS PRECIOS RECIBIDOS" if verified_discount else "(REPORTADO POR LA FUENTE)"
         lines.append(f"📉 *Descuento:* {discount}% {status}")
     else:

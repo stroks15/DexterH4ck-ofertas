@@ -44,6 +44,23 @@ MAX_HISTORIAL = 10000
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
+# ---------------------------------------------------------------------------
+# Carril de rescate: liquidaciones que hoy se pierden por las reglas estrictas
+# (50-99%, link directo, título, precio anterior) NO van al grupo principal.
+# Se clasifican, se auditan en revision_pendiente.json y, solo si está
+# configurado TELEGRAM_REVIEW_CHAT_ID, se resumen en ese canal de revisión.
+# La publicación normal no cambia: sus umbrales quedan intactos.
+# ---------------------------------------------------------------------------
+REVISION_FILE = "revision_pendiente.json"
+RESCATE_MAX_POR_DIA = int(os.environ.get("RESCATE_MAX_POR_DIA", "5") or 5)
+RESCATE_ANTI_REPETICION_DIAS = 7
+RESCATE_MIN_DESCUENTO = 30  # con referencia; por debajo solo entra con señal
+SENALES_LIQUIDACION = ("liquidacion", "liquidación", "outlet", "remate", "ultima pieza", "última pieza")
+MOTIVOS_RESCATE = ("descuento_30_49", "sin_referencia", "precio_10_sin_verificar", "titulo_dudoso")
+# Telemetría del último ciclo (la lee main() para el resumen; no es estado persistente).
+ULTIMOS_DESCARTES: dict = {}
+ULTIMOS_RESCATES: list = []
+
 _ultimo_envio_telegram = 0.0
 
 TIENDAS_OBJETIVO = (
@@ -386,9 +403,15 @@ def _telegram_api(metodo: str) -> str:
     return f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{metodo}"
 
 
-def enviar_telegram(texto, imagen=None, sticker_id=None) -> bool:
-    """Envía un mensaje. Devuelve True solo si Telegram confirmó la entrega."""
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+def enviar_telegram(texto, imagen=None, sticker_id=None, chat_id=None) -> bool:
+    """Envía un mensaje. Devuelve True solo si Telegram confirmó la entrega.
+
+    chat_id permite dirigir el mensaje a otro destino (el canal de revisión
+    del carril de rescate); por defecto usa TELEGRAM_CHAT_ID. El resto del
+    comportamiento (reintentos, MarkdownV2, rate-limit) no cambia.
+    """
+    destino = chat_id or TELEGRAM_CHAT_ID
+    if not TELEGRAM_TOKEN or not destino:
         raise RuntimeError("Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID")
     global _ultimo_envio_telegram
 
@@ -400,7 +423,7 @@ def enviar_telegram(texto, imagen=None, sticker_id=None) -> bool:
     if sticker_id:
         try:
             session.post(
-                _telegram_api("sendSticker"), data={"chat_id": TELEGRAM_CHAT_ID, "sticker": sticker_id}, timeout=15
+                _telegram_api("sendSticker"), data={"chat_id": destino, "sticker": sticker_id}, timeout=15
             )
         except requests.RequestException as exc:
             logger.warning("Telegram sticker error: %s", type(exc).__name__)
@@ -411,14 +434,14 @@ def enviar_telegram(texto, imagen=None, sticker_id=None) -> bool:
             if metodo == "sendPhoto":
                 response = session.post(
                     _telegram_api(metodo),
-                    data={"chat_id": TELEGRAM_CHAT_ID, "photo": imagen, "caption": texto[:1000], "parse_mode": "MarkdownV2"},
+                    data={"chat_id": destino, "photo": imagen, "caption": texto[:1000], "parse_mode": "MarkdownV2"},
                     timeout=25,
                 )
             else:
                 response = session.post(
                     _telegram_api(metodo),
                     data={
-                        "chat_id": TELEGRAM_CHAT_ID,
+                        "chat_id": destino,
                         "text": texto,
                         "parse_mode": "MarkdownV2",
                         "disable_web_page_preview": False,
@@ -440,9 +463,9 @@ def enviar_telegram(texto, imagen=None, sticker_id=None) -> bool:
                 if "can't parse entities" in description.casefold() or 'parse entities' in description.casefold():
                     try:
                         plain_data = (
-                            {'chat_id': TELEGRAM_CHAT_ID, 'photo': imagen, 'caption': texto[:1000]}
+                            {'chat_id': destino, 'photo': imagen, 'caption': texto[:1000]}
                             if metodo == 'sendPhoto'
-                            else {'chat_id': TELEGRAM_CHAT_ID, 'text': texto, 'disable_web_page_preview': False}
+                            else {'chat_id': destino, 'text': texto, 'disable_web_page_preview': False}
                         )
                         plain_response = session.post(
                             _telegram_api(metodo), data=plain_data,
@@ -864,11 +887,27 @@ def ejecutar_orquestacion_paralela(contexto_ficticio=None) -> list:
 # ---------------------------------------------------------------------------
 # Evaluación de candidatos
 # ---------------------------------------------------------------------------
-def _actualizar_historial(historial: dict, clave: str, item: dict, actual: float, referencia: float, ahora: str):
+def _actualizar_historial(historial: dict, clave: str, item: dict, actual: float, referencia: float, ahora: str,
+                          motivo_descarte: str | None = None, descuento: float | None = None):
+    """Actualiza la entrada del historial. Además de los campos de siempre,
+    guarda la telemetría de descartes (descuento, precio_anterior, imagen y
+    motivo_descarte) para poder auditar por qué una oferta no se publicó.
+    Los campos nuevos son aditivos: no se renombra ni se borra ninguno viejo.
+    motivo_descarte "" significa 'sin descarte' (publicable); None lo deja como estaba.
+    """
     entrada = historial.get(clave) if isinstance(historial.get(clave), dict) else None
     maximo_previo = _num((entrada or {}).get("precio_maximo"))
     maximo = max(maximo_previo, actual, referencia)
+    campos_telemetria = {}
+    if descuento is not None:
+        campos_telemetria["descuento"] = descuento
+    campos_telemetria["precio_anterior"] = referencia or None
+    if item.get("imagen"):
+        campos_telemetria["imagen"] = item.get("imagen")
+    if motivo_descarte is not None:
+        campos_telemetria["motivo_descarte"] = motivo_descarte
     if entrada is not None and entrada.get("precio_actual") == actual and maximo == maximo_previo:
+        entrada.update(campos_telemetria)
         return entrada
     nueva = dict(entrada or {})
     nueva.update(
@@ -881,22 +920,313 @@ def _actualizar_historial(historial: dict, clave: str, item: dict, actual: float
             "ultima_actualizacion": ahora,
         }
     )
+    nueva.update(campos_telemetria)
     nueva.setdefault("precio_alertado", None)
     historial[clave] = nueva
     return nueva
 
 
+def _senales_liquidacion(item: dict) -> bool:
+    """True si el texto o los flags del candidato hablan de liquidación."""
+    if item.get("liquidacion") or item.get("outlet"):
+        return True
+    texto = (texto_del_item(item) + " " + str(item.get("condiciones") or "")).lower()
+    return any(senal in texto for senal in SENALES_LIQUIDACION)
+
+
+def descuento_declarado_rescate(item: dict) -> int:
+    """Descuento declarado 30-49% de un mensaje de Telegram (para el rescate).
+
+    El declarado de publicación normal solo acepta 50-99%; aquí se admite
+    30-49% porque el rescate no publica en el canal principal.
+    """
+    if not es_origen_telegram(item):
+        return 0
+    valor = _num(item.get("descuento_declarado", item.get("descuento", 0)))
+    return int(round(valor)) if RESCATE_MIN_DESCUENTO <= valor < MIN_DESCUENTO else 0
+
+
+def _titulo_recuperado_por_slug(titulo_crudo, titulo_limpio: str, url: str) -> bool:
+    """True si el título limpio no viene del texto original sino del slug de la URL.
+
+    limpiar_titulo_producto() rescata el slug cuando el texto queda vacío;
+    ese título es dudoso y debe marcarse como tal en el rescate.
+    """
+    if not titulo_limpio:
+        return False
+    crudo = str(titulo_crudo or "").lower()
+    return titulo_limpio.strip().lower() not in crudo
+
+
+def clasificar_rescate(item: dict, actual: float, referencia: float, descuento: float,
+                       motivo_sanear: str = "", titulo_dudoso: bool = False) -> str | None:
+    """Motivo de rescate o None. Solo clasifica, no publica nada.
+
+    Requisitos duros (si falta uno, nunca entra): título, precio actual y
+    URL directa resoluble. Además, al menos una vía de evidencia. NUNCA entra:
+    descuento >=95% sin verificación (bomba), ni una referencia que solo
+    exista porque se saneó un gramaje, ni descuento <30% sin señal.
+    El porcentaje nunca se inventa: solo se usa el calculado con referencia.
+    """
+    if not str(item.get("titulo") or "").strip():
+        return None
+    if not actual or actual <= 0:
+        return None
+    if str(item.get("tipo_fuente") or "").upper() != "FISICA" and not es_enlace_producto_directo(item.get("url") or ""):
+        return None
+    if descuento >= 95:
+        return None  # bomba sin verificación: fuera del rescate
+    if motivo_sanear in ("anterior_igual_a_gramaje", "anterior_no_numerico") and not referencia:
+        return None  # la única referencia era un gramaje: no hay evidencia válida
+    if RESCATE_MIN_DESCUENTO <= descuento <= 49 and referencia > actual:
+        return "descuento_30_49"
+    if 0 < actual <= 10 and _senales_liquidacion(item):
+        return "precio_10_sin_verificar"
+    if titulo_dudoso and (descuento >= RESCATE_MIN_DESCUENTO or _senales_liquidacion(item)
+                          or descuento_declarado_rescate(item)):
+        return "titulo_dudoso"
+    if not referencia:
+        if descuento_declarado_rescate(item):
+            return "sin_referencia"
+        if _senales_liquidacion(item):
+            return "sin_referencia"
+    return None
+
+
+MOTIVOS_RESCATE_LEGIBLE = {
+    "descuento_30_49": "descuento 30-49% con referencia (no llega al 50%)",
+    "sin_referencia": "precio verificado, sin referencia para calcular el descuento",
+    "precio_10_sin_verificar": "precio de $10 o menos sin verificación oficial",
+    "titulo_dudoso": "título recuperado del enlace (dudoso)",
+}
+
+
+def cargar_revision(ruta: str = REVISION_FILE) -> dict:
+    """Lee revision_pendiente.json; {} si falta o está corrupto (no se aborta el ciclo)."""
+    try:
+        with open(ruta, "r", encoding="utf-8") as archivo:
+            data = json.load(archivo)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {}
+
+
+def guardar_revision(revision: dict, ruta: str = REVISION_FILE) -> None:
+    """Escritura atómica de revision_pendiente.json (tmp + replace)."""
+    temporal = f"{ruta}.tmp"
+    try:
+        with open(temporal, "w", encoding="utf-8") as archivo:
+            json.dump(revision, archivo, ensure_ascii=False, indent=2)
+            archivo.flush()
+            os.fsync(archivo.fileno())
+        os.replace(temporal, ruta)
+    except OSError:
+        try:
+            if os.path.exists(temporal):
+                os.remove(temporal)
+        except OSError:
+            pass
+        raise
+
+
+def _fecha_iso(valor) -> str:
+    try:
+        return str(valor)[:10]
+    except Exception:
+        return ""
+
+
+def registrar_rescates(rescates: list, ruta: str = REVISION_FILE, hoy=None) -> list:
+    """Audita los rescates en revision_pendiente.json y elige los del día.
+
+    Devuelve los rescates a enviar al canal de revisión (máximo
+    RESCATE_MAX_POR_DIA nuevos al día, ordenados por descuento y señal).
+    El resto queda en el archivo como 'pendiente' y expira a los 7 días,
+    sin acumularse. Anti-repetición de 7 días por history_key, salvo que
+    el precio haya bajado >=10% respecto al último rescate.
+    """
+    from datetime import date, timedelta
+    hoy_fecha = hoy or datetime.now(timezone.utc).date()
+    if isinstance(hoy_fecha, str):
+        hoy_fecha = date.fromisoformat(hoy_fecha[:10])
+    hoy_iso = hoy_fecha.isoformat()
+    revision = cargar_revision(ruta)
+    revision = {
+        clave: entrada for clave, entrada in revision.items()
+        if isinstance(entrada, dict) and _fecha_iso(entrada.get("expira")) >= hoy_iso
+    }
+    enviados_hoy = sum(
+        1 for entrada in revision.values()
+        if entrada.get("estado") == "enviado" and entrada.get("fecha_envio") == hoy_iso
+    )
+    ordenados = sorted(
+        rescates,
+        key=lambda r: (r.get("descuento") or 0, 1 if _senales_liquidacion(r.get("item") or {}) else 0),
+        reverse=True,
+    )
+    a_enviar = []
+    for rescate in ordenados:
+        clave = rescate.get("clave") or ""
+        if not clave:
+            continue
+        item = rescate.get("item") or {}
+        existente = revision.get(clave)
+        if isinstance(existente, dict):
+            precio_previo = _num(existente.get("precio_actual"))
+            bajada = bool(precio_previo and rescate.get("actual", 0) <= precio_previo * 0.90)
+            if precio_previo and not bajada:
+                continue  # anti-repetición: mismo precio en los últimos 7 días
+            existente.update({
+                "titulo": item.get("titulo"),
+                "precio_actual": rescate.get("actual"),
+                "precio_anterior": rescate.get("referencia") or None,
+                "descuento": rescate.get("descuento"),
+                "motivo_de_descarte": rescate.get("motivo_rescate"),
+                "referencia_usada": rescate.get("referencia") or None,
+                "titulo_dudoso": bool(rescate.get("titulo_dudoso")),
+                "imagen": item.get("imagen"),
+            })
+            if existente.get("estado") == "enviado" and existente.get("fecha_envio") == hoy_iso and not bajada:
+                continue
+        else:
+            existente = {
+                "clave": clave,
+                "titulo": item.get("titulo"),
+                "tienda": item.get("tienda"),
+                "url": item.get("url"),
+                "precio_actual": rescate.get("actual"),
+                "precio_anterior": rescate.get("referencia") or None,
+                "descuento": rescate.get("descuento"),
+                "motivo_de_descarte": rescate.get("motivo_rescate"),
+                "referencia_usada": rescate.get("referencia") or None,
+                "titulo_dudoso": bool(rescate.get("titulo_dudoso")),
+                "imagen": item.get("imagen"),
+                "fecha": hoy_iso,
+                "expira": (hoy_fecha + timedelta(days=RESCATE_ANTI_REPETICION_DIAS)).isoformat(),
+                "estado": "pendiente",
+            }
+            revision[clave] = existente
+        if enviados_hoy >= RESCATE_MAX_POR_DIA:
+            existente["estado"] = "pendiente"
+            continue
+        existente["estado"] = "enviado"
+        existente["fecha_envio"] = hoy_iso
+        enviados_hoy += 1
+        a_enviar.append(existente)
+    guardar_revision(revision, ruta)
+    return a_enviar
+
+
+def formatear_rescate(entrada: dict) -> str:
+    """Mensaje de rescate con el formato ya existente (nunca % inventado).
+
+    Usa format_alert, que para 30-49% muestra el descuento real calculado
+    y para sin referencia muestra 'Precio verificado, sin referencia...'.
+    Se antepone el motivo de rescate, siempre escrito.
+    """
+    from tools.telegram_bot import escape_markdown, format_alert
+    alerta = {
+        "item": {
+            "titulo": entrada.get("titulo"),
+            "tienda": entrada.get("tienda"),
+            "url": entrada.get("url"),
+            "precio_actual": entrada.get("precio_actual"),
+            "precio_anterior": entrada.get("precio_anterior"),
+            "imagen": entrada.get("imagen"),
+            "descuento_verificado": bool(entrada.get("precio_anterior")),
+        },
+        "actual": entrada.get("precio_actual"),
+        "referencia": entrada.get("precio_anterior") or 0,
+        "descuento": entrada.get("descuento") or 0,
+        "evaluacion": {"puntuacion": entrada.get("descuento") or 0},
+    }
+    motivo = MOTIVOS_RESCATE_LEGIBLE.get(
+        str(entrada.get("motivo_de_descarte") or ""), str(entrada.get("motivo_de_descarte") or "revisión")
+    )
+    encabezado = (
+        f"🔎 *REVISIÓN — {escape_markdown(motivo.upper())}*\\n"
+        f"_Canal de revisión: no es una alerta del canal principal\\._"
+    )
+    if entrada.get("titulo_dudoso"):
+        encabezado += "\\n⚠️ _Título recuperado del enlace, verificar antes de publicar\\._"
+    return encabezado + "\n\n" + format_alert(alerta)
+
+
+def enviar_rescates(a_enviar: list) -> tuple[int, int]:
+    """Envía los rescates al canal de revisión. Sin TELEGRAM_REVIEW_CHAT_ID
+    no se envía nada: solo quedan en revision_pendiente.json y en el resumen.
+    """
+    chat_revision = (os.environ.get("TELEGRAM_REVIEW_CHAT_ID") or "").strip()
+    if not a_enviar:
+        return 0, 0
+    if not chat_revision:
+        logger.info(
+            "Rescate: %d casos en revision_pendiente.json; TELEGRAM_REVIEW_CHAT_ID no configurado, no se envía nada.",
+            len(a_enviar),
+        )
+        return 0, 0
+    enviadas = 0
+    fallidas = 0
+    for entrada in a_enviar:
+        try:
+            ok = enviar_telegram(
+                formatear_rescate(entrada), imagen=entrada.get("imagen"), chat_id=chat_revision
+            )
+        except RuntimeError as exc:
+            logger.error("Rescate: Telegram no está listo (%s).", exc)
+            fallidas += 1
+            continue
+        except Exception as exc:
+            logger.exception("Rescate: error enviando (%s).", type(exc).__name__)
+            fallidas += 1
+            continue
+        if ok:
+            enviadas += 1
+        else:
+            fallidas += 1
+    logger.info("Rescate: %d enviadas al canal de revisión, %d fallidas.", enviadas, fallidas)
+    return enviadas, fallidas
+
+
+def procesar_candidatos_con_rescate(candidatos: list, historial: dict) -> tuple[list, list, dict]:
+    """Como procesar_candidatos, pero además devuelve (rescates, descartes).
+
+    La publicación normal no cambia: mismo umbral 50-99%, mismo orden y
+    mismos filtros. Lo nuevo es que un candidato no publicable se clasifica
+    como rescate (si cumple las condiciones) o se cuenta por motivo, en
+    lugar de desaparecer en silencio.
+    """
+    return _procesar_candidatos_impl(candidatos, historial)
+
+
 def procesar_candidatos(candidatos: list, historial: dict) -> list:
     """Telegram: la elegibilidad depende únicamente de descuento 50–99%; otras fuentes conservan filtros."""
+    alertas, rescates, descartes = _procesar_candidatos_impl(candidatos, historial)
+    # Mutación in-place (no reasignación): quien importó ULTIMOS_RESCATES /
+    # ULTIMOS_DESCARTES sigue viendo los valores del último ciclo.
+    ULTIMOS_RESCATES.clear()
+    ULTIMOS_RESCATES.extend(rescates)
+    ULTIMOS_DESCARTES.clear()
+    ULTIMOS_DESCARTES.update(descartes)
+    return alertas
+
+
+def _procesar_candidatos_impl(candidatos: list, historial: dict) -> tuple[list, list, dict]:
     ahora = datetime.now(timezone.utc).isoformat()
     unicos, duplicados = deduplicate_candidates([c for c in candidatos if isinstance(c, dict)])
     logger.info("Candidatos: %d únicos (%d duplicados descartados).", len(unicos), duplicados)
     alertas = []
+    rescates: list = []
+    descartes: dict = {}
+
+    def _contar(motivo: str) -> None:
+        descartes[motivo] = descartes.get(motivo, 0) + 1
 
     for original in unicos:
         try:
             es_telegram = es_origen_telegram(original)
             if not es_telegram and not _candidato_de_tienda_objetivo(original):
+                _contar("tienda_no_objetivo")
                 continue
             item = dict(original)
             url = str(item.get("url") or "").strip()
@@ -913,6 +1243,7 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
                         "[URL INVÁLIDA] Candidato descartado: %s | %s",
                         url[:120], str(item.get("titulo") or "")[:60],
                     )
+                    _contar("url_no_directa")
                     continue
             # La URL principal DEBE ser la ficha del producto, no una búsqueda
             # general ni una página de Clips. Antes solo se exigía para precios
@@ -934,17 +1265,30 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
                         "[URL NO DIRECTA] Candidato descartado (búsqueda/clips, no ficha): %s | %s",
                         url[:120], str(item.get("titulo") or "")[:60],
                     )
+                    _contar("url_no_directa")
                     continue
-            titulo = limpiar_titulo_producto(item.get("titulo") or item.get("name") or item.get("nombre"), url)
+            titulo_crudo = item.get("titulo") or item.get("name") or item.get("nombre")
+            titulo = limpiar_titulo_producto(titulo_crudo, url)
             if not titulo:
+                _contar("titulo_vacio")
                 continue
+            titulo_dudoso = _titulo_recuperado_por_slug(titulo_crudo, titulo, url)
             item["titulo"], item["url"] = titulo, url
 
             clave = history_key(item)
             entrada = historial.get(clave) if isinstance(historial.get(clave), dict) else None
             actual, referencia, descuento = calcular_datos(item, entrada)
             if actual <= 0:
+                _contar("sin_precio")
                 continue
+            # Motivo del sanitizador (p. ej. referencia igual a un gramaje):
+            # calcular_datos no lo devuelve, se recomputa aquí (puro y barato)
+            # solo para clasificar el rescate; no cambia ningún cálculo.
+            _, _, motivo_sanear = sanear_par_precios(
+                item.get("precio_actual", item.get("price")),
+                item.get("precio_anterior", item.get("previous_price")),
+                texto_del_item(item),
+            )
             declarado = descuento_declarado_telegram(item) if es_telegram else 0
             if declarado:
                 descuento = declarado
@@ -964,6 +1308,7 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
             # Un precio online <= $10 MXN solo se publica si la ficha oficial
             # confirma el importe. También conserva el carril de liquidación extrema
             # sin referencia cuando la verificación sí confirma el precio.
+            extremo_rechazado = False
             if 0 < actual <= 10 and str(item.get("tipo_fuente") or "").upper() != "FISICA":
                 try:
                     verificacion_extremo = analizar_precio_extremo(item)
@@ -973,12 +1318,14 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
                             publicable = True
                     else:
                         publicable = False
+                        extremo_rechazado = True
                         logger.warning(
                             "[PRECIO SOSPECHOSO] Oferta online rechazada sin verificación oficial: %s | $%.2f",
                             clave, actual,
                         )
                 except Exception as exc:
                     publicable = False
+                    extremo_rechazado = True
                     logger.warning("[PRECIO SOSPECHOSO] No se pudo verificar %s (%s).", clave, type(exc).__name__)
                 if publicable and str(item.get("tipo_fuente") or "").upper() != "FISICA" and not es_enlace_producto_directo(url):
                     publicable = False
@@ -1011,8 +1358,40 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
                     "descuento": descuento, "evaluacion": evaluacion, "precio_extremo": precio_extremo,
                     "bomba": DESCUENTO_BOMBA <= descuento <= MAX_DESCUENTO and (referencia > actual or es_telegram),
                 })
-            _actualizar_historial(historial, clave, item, actual, referencia, ahora)
+                _actualizar_historial(historial, clave, item, actual, referencia, ahora,
+                                      motivo_descarte="", descuento=descuento)
+            else:
+                # No publicable: clasificar en vez de descartar en silencio.
+                # El rescate nunca va al canal principal (lo decide main()).
+                motivo_rescate = clasificar_rescate(
+                    item, actual, referencia, descuento, motivo_sanear, titulo_dudoso
+                )
+                if motivo_rescate:
+                    _contar(motivo_rescate)
+                    rescates.append({
+                        "clave": clave, "item": item, "actual": actual, "referencia": referencia,
+                        "descuento": descuento, "motivo_rescate": motivo_rescate,
+                        "titulo_dudoso": titulo_dudoso,
+                    })
+                    motivo_guardado = f"rescate:{motivo_rescate}"
+                else:
+                    if extremo_rechazado:
+                        motivo_guardado = "precio_10_sin_verificar"
+                    elif previo is not None and actual > _num(previo) * 0.90 and descuento >= MIN_DESCUENTO:
+                        motivo_guardado = "repetido_reciente"
+                    elif 95 <= descuento <= 99:
+                        motivo_guardado = "bomba_bloqueada"
+                    elif referencia == 0:
+                        motivo_guardado = "sin_anterior"
+                    elif descuento < RESCATE_MIN_DESCUENTO:
+                        motivo_guardado = "descuento_bajo"
+                    else:
+                        motivo_guardado = "no_publicable"
+                    _contar(motivo_guardado)
+                _actualizar_historial(historial, clave, item, actual, referencia, ahora,
+                                      motivo_descarte=motivo_guardado, descuento=descuento)
         except Exception as exc:
+            _contar("error")
             logger.warning("Candidato descartado por error (%s): %s", type(exc).__name__, exc)
 
     alertas.sort(key=lambda a: (
@@ -1022,7 +1401,7 @@ def procesar_candidatos(candidatos: list, historial: dict) -> list:
         (a["evaluacion"] or {}).get("puntuacion", 0),
         a["descuento"],
     ), reverse=True)
-    return alertas
+    return alertas, rescates, descartes
 
 def enviar_alertas(alertas: list, historial: dict) -> tuple[int, int]:
     """Envía alertas y persiste inmediatamente las bombas confirmadas por Telegram."""
@@ -1200,6 +1579,18 @@ def main() -> int:
 
     alertas = procesar_candidatos(candidatos, historial)
     enviadas, fallidas = enviar_alertas(alertas, historial)
+    # Carril de rescate: los no publicables clasificados NO van al grupo
+    # principal. Se auditan en revision_pendiente.json y, solo con
+    # TELEGRAM_REVIEW_CHAT_ID configurado, se resumen en el canal de revisión.
+    rescates = list(ULTIMOS_RESCATES)
+    descartes = dict(ULTIMOS_DESCARTES)
+    pendientes_limite = max(0, len(alertas) - MAX_ALERTAS_POR_CICLO)
+    if pendientes_limite:
+        descartes["limite_25"] = descartes.get("limite_25", 0) + pendientes_limite
+    enviadas_rescate, fallidas_rescate = (0, 0)
+    if rescates:
+        a_enviar = registrar_rescates(rescates)
+        enviadas_rescate, fallidas_rescate = enviar_rescates(a_enviar)
     guardar_historial(historial)
 
     # Grupo privado de Telegram (ej. "Walmart Oferstock NACIONAL"): fuente
@@ -1221,12 +1612,16 @@ def main() -> int:
     estados = [f["estado"] for f in reporte.get("fuentes", [])]
     con_fallo = [f["fuente"] for f in reporte.get("fuentes", []) if f["estado"] not in ESTADOS_SIN_FALLO]
     logger.info(
-        "Resumen: %d candidatos, %d alertas, %d enviadas, %d fallidas, %d fuentes con incidencia.",
+        "Resumen: %d candidatos, %d alertas, %d enviadas, %d fallidas, %d rescates (%d enviados a revisión, %d fallidos), %d fuentes con incidencia. Descartes por motivo: %s",
         len(candidatos),
         len(alertas),
         enviadas,
         fallidas,
+        len(rescates),
+        enviadas_rescate,
+        fallidas_rescate,
         len(con_fallo),
+        descartes,
     )
     if con_fallo:
         print(f"::warning::Fuentes con incidencia (el resto continuó): {', '.join(con_fallo)}")
