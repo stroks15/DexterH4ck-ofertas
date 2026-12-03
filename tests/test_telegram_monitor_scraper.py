@@ -98,13 +98,17 @@ class FuentesTests(unittest.TestCase):
     def test_json_del_repo_activa_los_cuatro_canales(self):
         fuentes = tg.cargar_fuentes("fuentes_liquidaciones.json")
         web = {f["handle"] for f in fuentes if f["modo"] == "web"}
-        self.assertTrue({"LiquidaZonaOficial", "ofertasperronasmx", "OfertonesMexico"} <= web)
+        self.assertTrue({"LiquidaZonaOficial", "ofertasperronasmx", "OfertonesMexico",
+                         "ofertasimperdiblesmexico", "Ofertaspremiummx", "OfertasDeYanni"} <= web)
         self.assertEqual(sum(f["modo"] == "telethon" for f in fuentes), 1)
         with open("fuentes_liquidaciones.json", encoding="utf-8") as fh:
             self.assertNotIn("t.me/+", fh.read())  # el repo es público: sin invitaciones privadas
 
     def test_sin_json_se_usan_los_valores_por_defecto(self):
-        self.assertEqual(len(tg.cargar_fuentes("no_existe.json")), 4)
+        fuentes = tg.cargar_fuentes("no_existe.json")
+        self.assertEqual(len(fuentes), 7)
+        web = {f["handle"] for f in fuentes if f["modo"] == "web"}
+        self.assertTrue({"ofertasimperdiblesmexico", "Ofertaspremiummx", "OfertasDeYanni"} <= web)
 
 
 class PrivadoTests(unittest.TestCase):

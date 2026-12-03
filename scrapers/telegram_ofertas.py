@@ -17,6 +17,13 @@ TELEGRAM_CHANNELS = [
     ("LiquidaPromos MX", "https://t.me/s/LiquidaPromos"),
     ("Ofertas MX", "https://t.me/s/ofertasYcupones"),
     ("Ofertas México - Xataka Selección", "https://t.me/s/xatakamexico"),
+    # Canales pedidos por el usuario (2026-12-03): en estos grupos muchas
+    # publicaciones traen solo el % de descuento, sin precio anterior y a
+    # veces sin precio actual. El % declarado es el único requisito.
+    ("Ofertas Imperdibles México", "https://t.me/s/ofertasimperdiblesmexico"),
+    ("Ofertas Premium MX", "https://t.me/s/Ofertaspremiummx"),
+    ("Ofertas de Yanni", "https://t.me/s/OfertasDeYanni"),
+    ("LiquidaZona Oficial", "https://t.me/s/LiquidaZonaOficial"),
 ]
 
 HEADERS = {"User-Agent": "DexterH4ck-ofertas/2.0 (+deal-monitor; es-MX)", "Accept-Language": "es-MX,es;q=0.9"}
@@ -126,7 +133,33 @@ def _esperar_gemini():
     _last_ai_call = time.monotonic()
 
 
-def _candidate(source, text, session=None):
+def _foto_publicacion(post) -> str | None:
+    """Foto de la publicación en t.me/s, si la hay.
+
+    En la web de Telegram la foto viene como fondo del
+    `.tgme_widget_message_photo_wrap` (style background-image) o como <img>.
+    Sin esto las alertas de Telegram nunca llevaban foto: _candidate no
+    devolvía ningún campo imagen.
+    """
+    try:
+        wrap = post.select_one(".tgme_widget_message_photo_wrap")
+        if wrap is not None:
+            estilo = str(wrap.get("style") or "")
+            m = re.search(r"url\(['\"]?(https?://[^)'\"]+)['\"]?\)", estilo)
+            if m:
+                return m.group(1)
+            img = wrap.select_one("img")
+            if img is not None and img.get("src"):
+                return str(img.get("src"))
+        img = post.select_one(".tgme_widget_message_photo_wrap img, .tgme_widget_message_text img")
+        if img is not None and img.get("src"):
+            return str(img.get("src"))
+    except Exception:
+        pass
+    return None
+
+
+def _candidate(source, text, session=None, imagen=None):
     urls = [u.rstrip(".,;:!?)]}>'\"") for u in URL_RE.findall(text or "")]
     if not urls:
         return None
@@ -251,8 +284,17 @@ def _candidate(source, text, session=None):
         marca, _ = detect_priority_brand({"titulo": titulo})
     if not categoria:
         categoria = infer_category({"titulo": titulo, "marca": marca})
-    if not actual or not url:
+    # En estos grupos el % declarado es el único requisito: muchas
+    # publicaciones no traen precio anterior y a veces ni precio actual.
+    # Sin precio solo se conserva el candidato si hay un % declarado en el
+    # texto; sin % ni precio no hay nada que publicar.
+    declarado_sin_precio = descuento_declarado(text)
+    if not url:
         return None
+    if not actual and declarado_sin_precio is None:
+        return None
+    if not actual:
+        descuento = declarado_sin_precio
     return {
         "tienda": tienda,
         "titulo": titulo[:180],
@@ -260,6 +302,7 @@ def _candidate(source, text, session=None):
         "categoria": categoria,
         "precio_actual": actual,
         "precio_anterior": anterior,
+        "imagen": imagen,
         "descuento": descuento,
         "descuento_declarado": None if anterior else descuento_declarado(text),
         "url": url,
@@ -289,7 +332,10 @@ def buscar_telegram(session):
             for post in posts[-60:]:
                 node = post.select_one(".tgme_widget_message_text")
                 if node:
-                    candidate = _candidate(source, node.get_text("\n", strip=True), session)
+                    candidate = _candidate(
+                        source, node.get_text("\n", strip=True), session,
+                        imagen=_foto_publicacion(post),
+                    )
                     if candidate:
                         resultados.append(candidate)
             time.sleep(0.5)
