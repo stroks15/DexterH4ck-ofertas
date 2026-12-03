@@ -48,7 +48,7 @@ from core.discount_text import descuento_declarado
 from core.liquidation_engine import detect_priority_brand, infer_category
 from core.price_sanitizer import parse_price, sanear_par_precios
 from core.source_resilience import HONEST_USER_AGENT, SourceCircuit, classify_status
-from scrapers.telegram_ofertas import _condiciones, limpiar_titulo_producto
+from scrapers.telegram_ofertas import _condiciones, _foto_publicacion, limpiar_titulo_producto
 
 logger = logging.getLogger("DexterH4ck.TelegramMonitor")
 
@@ -79,6 +79,10 @@ FUENTES_POR_DEFECTO = (
     {"nombre": "LiquidaZona Oficial", "modo": "web", "handle": "LiquidaZonaOficial", "prioridad": 5},
     {"nombre": "Ofertas Perronas MX", "modo": "web", "handle": "ofertasperronasmx", "prioridad": 5},
     {"nombre": "Ofertones México", "modo": "web", "handle": "OfertonesMexico", "prioridad": 5},
+    # Canales pedidos por el usuario (2026-12-03): publican solo el %.
+    {"nombre": "Ofertas Imperdibles México", "modo": "web", "handle": "ofertasimperdiblesmexico", "prioridad": 5},
+    {"nombre": "Ofertas Premium MX", "modo": "web", "handle": "Ofertaspremiummx", "prioridad": 5},
+    {"nombre": "Ofertas de Yanni", "modo": "web", "handle": "OfertasDeYanni", "prioridad": 5},
 )
 
 # ---------------------------------------------------------------------------
@@ -256,13 +260,21 @@ def _segmentos(texto: str, urls: list) -> list[tuple[str | None, str]]:
     return segmentos
 
 
-def _armar(seg, url, tienda, origen, prioridad, tachados, origen_url):
+def _armar(seg, url, tienda, origen, prioridad, tachados, origen_url, imagen=None):
     actual, anterior = extraer_precios(seg, tachados)
     if actual is None:
-        return None
-    actual, anterior, motivo = sanear_par_precios(actual, anterior, seg)
-    if actual is None:
-        return None
+        # Sin precio actual (pasa en estos grupos: a veces solo viene el %).
+        # El % declarado es el único requisito: 50-99% basta para publicar.
+        declarado_sin_precio = descuento_declarado(seg)
+        if declarado_sin_precio is None or not MIN_DESCUENTO <= declarado_sin_precio <= MAX_DESCUENTO:
+            return None
+        actual = 0.0
+        anterior = None
+        motivo = None
+    else:
+        actual, anterior, motivo = sanear_par_precios(actual, anterior, seg)
+        if actual is None:
+            return None
     if motivo:
         logger.debug("[%s] referencia descartada (%s): %s", origen, motivo, url)
     descuento = 0
@@ -291,6 +303,7 @@ def _armar(seg, url, tienda, origen, prioridad, tachados, origen_url):
         "categoria": infer_category({"titulo": titulo, "marca": marca}),
         "precio_actual": actual,
         "precio_anterior": anterior,
+        "imagen": imagen,
         "descuento": descuento,
         "descuento_declarado": declarado,
         "url": url,
@@ -306,7 +319,7 @@ def _armar(seg, url, tienda, origen, prioridad, tachados, origen_url):
     }
 
 
-def candidatos_de_mensaje(texto, enlaces, origen, *, prioridad=0, tachados=(), resolver=None, origen_url=None) -> list[dict]:
+def candidatos_de_mensaje(texto, enlaces, origen, *, prioridad=0, tachados=(), resolver=None, origen_url=None, imagen=None) -> list[dict]:
     texto = str(texto or "").replace("\xa0", " ")
     urls = urls_de_tiendas(texto, enlaces, resolver)
     if not urls:
@@ -316,7 +329,7 @@ def candidatos_de_mensaje(texto, enlaces, origen, *, prioridad=0, tachados=(), r
         if antes is None:
             continue
         for seg in (antes, despues):
-            item = _armar(seg, url, tienda, origen, prioridad, tachados, origen_url) if seg else None
+            item = _armar(seg, url, tienda, origen, prioridad, tachados, origen_url, imagen=imagen) if seg else None
             if item:
                 salida.append(item)
                 break
@@ -414,7 +427,8 @@ def parsear_vista_publica(html_texto: str, origen: str, prioridad: int = 0, *, r
         texto = re.sub(r"\n{3,}", "\n\n", nodo.get_text(""))
         permalink = post.select_one("a.tgme_widget_message_date")
         items.extend(candidatos_de_mensaje(texto, enlaces, origen, prioridad=prioridad, tachados=tachados,
-                                           resolver=resolver, origen_url=permalink.get("href") if permalink else None))
+                                           resolver=resolver, origen_url=permalink.get("href") if permalink else None,
+                                           imagen=_foto_publicacion(post)))
     return items, len(posts)
 
 

@@ -1320,9 +1320,17 @@ def _procesar_candidatos_impl(candidatos: list, historial: dict) -> tuple[list, 
             clave = history_key(item)
             entrada = historial.get(clave) if isinstance(historial.get(clave), dict) else None
             actual, referencia, descuento = calcular_datos(item, entrada)
+            # El % declarado se calcula antes del filtro de precio: en los
+            # grupos de Telegram el % es el único requisito (pedido 2026-12-03).
+            # Sin precio actual ni anterior, un % declarado de 50-99% basta
+            # para publicar; sin % tampoco hay precio, se descarta igual.
+            declarado = descuento_declarado_telegram(item) if es_telegram else 0
             if actual <= 0:
-                _contar("sin_precio")
-                continue
+                if not (es_telegram and declarado):
+                    _contar("sin_precio")
+                    continue
+                # Sin precio: no hay referencia ni precio anterior que inventar.
+                referencia = 0.0
             # Motivo del sanitizador (p. ej. referencia igual a un gramaje):
             # calcular_datos no lo devuelve, se recomputa aquí (puro y barato)
             # solo para clasificar el rescate; no cambia ningún cálculo.
@@ -1331,7 +1339,6 @@ def _procesar_candidatos_impl(candidatos: list, historial: dict) -> tuple[list, 
                 item.get("precio_anterior", item.get("previous_price")),
                 texto_del_item(item),
             )
-            declarado = descuento_declarado_telegram(item) if es_telegram else 0
             if declarado:
                 descuento = declarado
             item["precio_actual"] = actual

@@ -42,6 +42,33 @@
       "prioridad": 5
     },
     {
+      "nombre": "Ofertas Imperdibles México",
+      "tipo": "telegram_canal",
+      "url": "https://t.me/ofertasimperdiblesmexico",
+      "autolectura": true,
+      "estado": "activo",
+      "lectura": "web_preview",
+      "prioridad": 5
+    },
+    {
+      "nombre": "Ofertas Premium MX",
+      "tipo": "telegram_canal",
+      "url": "https://t.me/Ofertaspremiummx",
+      "autolectura": true,
+      "estado": "activo",
+      "lectura": "web_preview",
+      "prioridad": 5
+    },
+    {
+      "nombre": "Ofertas de Yanni",
+      "tipo": "telegram_canal",
+      "url": "https://t.me/OfertasDeYanni",
+      "autolectura": true,
+      "estado": "activo",
+      "lectura": "web_preview",
+      "prioridad": 5
+    },
+    {
       "nombre": "LiquidAhorros Oficial Ofertones México",
       "tipo": "telegram_canal",
       "url": "https://t.me/LiquidAhorrosOficialOfertonesMexico",

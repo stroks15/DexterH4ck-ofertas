@@ -92,8 +92,12 @@ def format_alert(alert: dict) -> str:
         ahorro = previous - current
         lines.append(f"💰 *Precio Actual:* {current_text} {separator} ❌ *Antes:* {previous_text}")
         lines.append(f"💸 *Ahorras:* {escape_markdown(f'${ahorro:,.2f}')} MXN")
-    else:
+    elif current > 0:
         lines.append(f"💰 *Precio Actual:* {current_text}")
+    else:
+        # Grupos de Telegram: a veces solo viene el % declarado, sin precio
+        # actual ni anterior. No se inventa un $0.00.
+        lines.append("💰 *Precio:* no publicado en el grupo")
     if 30 <= discount <= 99:
         # Sin paréntesis: '(' es reservado en MarkdownV2 y Telegram rechaza
         # el mensaje ("can't parse entities") si aparece sin escapar.
