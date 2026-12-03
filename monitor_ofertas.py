@@ -1152,6 +1152,36 @@ def formatear_rescate(entrada: dict) -> str:
     return encabezado + "\n\n" + format_alert(alerta)
 
 
+def _canal_revision_accesible(chat_id: str) -> bool | None:
+    """True si el bot ve el canal de revisión, False si Telegram dice
+    "chat not found" (bot fuera del grupo o ID incorrecto), None si no se
+    pudo verificar (red/token) y hay que intentarlo igual."""
+    try:
+        import requests as _requests
+
+        resp = _requests.get(
+            _telegram_api("getChat"), params={"chat_id": chat_id}, timeout=15
+        )
+        if resp.status_code == 200:
+            return True
+        try:
+            descripcion = str(resp.json().get("description", ""))
+        except (ValueError, AttributeError):
+            descripcion = ""
+        if "chat not found" in descripcion.casefold():
+            return False
+        logger.warning(
+            "Rescate: no se pudo verificar el canal de revisión (getChat HTTP %s).",
+            resp.status_code,
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 - el preflight no debe tumbar el ciclo
+        logger.warning(
+            "Rescate: no se pudo verificar el canal de revisión (%s).", type(exc).__name__
+        )
+        return None
+
+
 def enviar_rescates(a_enviar: list) -> tuple[int, int]:
     """Envía los rescates al canal de revisión. Sin TELEGRAM_REVIEW_CHAT_ID
     no se envía nada: solo quedan en revision_pendiente.json y en el resumen.
@@ -1165,6 +1195,18 @@ def enviar_rescates(a_enviar: list) -> tuple[int, int]:
             len(a_enviar),
         )
         return 0, 0
+    # Preflight: si el bot no puede ver el canal de revisión, los 5 envíos
+    # fallan con "chat not found" (pasó en la ejecución #549 con el ID ya
+    # corregido). Se detecta una sola vez y se dice claro qué revisar, en
+    # lugar de gastar 5 intentos idénticos.
+    if _canal_revision_accesible(chat_revision) is False:
+        logger.error(
+            "Rescate: el bot no puede escribir en el canal de revisión "
+            "(getChat: chat not found). Revisa que el bot que envía las "
+            "alertas esté dentro del grupo Revisión de ofertas y que "
+            "TELEGRAM_REVIEW_CHAT_ID sea su ID de supergrupo."
+        )
+        return 0, len(a_enviar)
     enviadas = 0
     fallidas = 0
     for entrada in a_enviar:

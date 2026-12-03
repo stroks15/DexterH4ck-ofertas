@@ -280,7 +280,10 @@ def buscar_telegram(session):
             if response.status_code >= 400:
                 print(f"Telegram/{source}: HTTP {response.status_code}")
                 continue
-            soup = BeautifulSoup(response.text, "html.parser")
+            # Decodificar con errors="replace": algunos canales traen bytes
+            # no UTF-8 (p. ej. 0xc5) y response.text rompía toda la fuente
+            # ("'utf-8' codec can't decode ...") perdiendo sus 20 posts.
+            soup = BeautifulSoup(response.content.decode("utf-8", errors="replace"), "html.parser")
             posts = soup.select(".tgme_widget_message")
             print(f"Telegram/{source}: {len(posts)} publicaciones visibles")
             for post in posts[-60:]:
