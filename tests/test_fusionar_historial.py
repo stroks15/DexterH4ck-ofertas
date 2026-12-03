@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import sys
@@ -53,7 +55,13 @@ class FusionarHistorialTests(unittest.TestCase):
             salida = os.path.join(tmp, "salida.json")
             open(local, "w", encoding="utf-8").write("{roto")
             json.dump({}, open(remoto, "w", encoding="utf-8"))
-            self.assertEqual(main(["fusionar_historial.py", local, remoto, salida]), 1)
+            # El ::error:: que imprime main() es el comportamiento real ante
+            # un JSON roto, pero en el test es deliberado: se silencia para
+            # que GitHub no lo marque como error de la ejecución (en #548 y
+            # #549 aparecía como anotación de error aunque los 214 tests pasaban).
+            with contextlib.redirect_stderr(io.StringIO()):
+                resultado = main(["fusionar_historial.py", local, remoto, salida])
+            self.assertEqual(resultado, 1)
             self.assertFalse(os.path.exists(salida))
 
 

@@ -118,7 +118,10 @@ class MonitorReglaTelegramTests(unittest.TestCase):
         self.assertEqual(alertas[0]["descuento"], 70)
         texto = mon.formatear_alerta(alertas[0])
         self.assertNotIn("antes", texto)
-        self.assertIn("70% (REPORTADO POR LA FUENTE)", texto)
+        # Sin paréntesis: '(' es reservado en MarkdownV2 y Telegram rechazaba
+        # el mensaje (ejecución #549, "can't parse entities").
+        self.assertIn("70% REPORTADO POR LA FUENTE", texto)
+        self.assertNotIn("(REPORTADO", texto)
         self.assertNotIn("💣", texto)
 
     def test_95_a_99_declarado_lleva_bomba_y_se_envia_una_sola_vez(self):

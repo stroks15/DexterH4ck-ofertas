@@ -219,11 +219,29 @@ class TestCarrilRescate(unittest.TestCase):
         self.assertIn("40%", texto)
         self.assertIn("REVISI", texto)
         with patch.dict(os.environ, {"TELEGRAM_REVIEW_CHAT_ID": "-100999"}):
-            with patch("monitor_ofertas.enviar_telegram", return_value=True) as enviar:
+            with patch("monitor_ofertas.enviar_telegram", return_value=True) as enviar, \
+                    patch("monitor_ofertas._canal_revision_accesible", return_value=True):
                 enviadas, fallidas = enviar_rescates([entrada])
         self.assertEqual((enviadas, fallidas), (1, 0))
         _, kwargs = enviar.call_args
         self.assertEqual(kwargs.get("chat_id"), "-100999")
+
+    def test_canal_no_accesible_no_gasta_intentos(self):
+        # Ejecución #549: los 5 rescates fallaron con "chat not found".
+        # El preflight lo detecta una vez y no se intenta enviar ninguno.
+        entrada = {
+            "titulo": "Televisión de prueba", "tienda": "Walmart MX",
+            "url": "https://www.walmart.com.mx/ip/television-prueba/123456",
+            "precio_actual": 600, "precio_anterior": 1000,
+            "descuento": 40, "motivo_de_descarte": "descuento_30_49",
+            "titulo_dudoso": False,
+        }
+        with patch.dict(os.environ, {"TELEGRAM_REVIEW_CHAT_ID": "-100999"}):
+            with patch("monitor_ofertas.enviar_telegram") as enviar, \
+                    patch("monitor_ofertas._canal_revision_accesible", return_value=False):
+                enviadas, fallidas = enviar_rescates([entrada])
+        self.assertEqual((enviadas, fallidas), (0, 1))
+        enviar.assert_not_called()
 
 
 if __name__ == "__main__":

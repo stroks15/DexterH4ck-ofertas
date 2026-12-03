@@ -95,7 +95,9 @@ def format_alert(alert: dict) -> str:
     else:
         lines.append(f"💰 *Precio Actual:* {current_text}")
     if 30 <= discount <= 99:
-        status = "CALCULADO CON LOS PRECIOS RECIBIDOS" if verified_discount else "(REPORTADO POR LA FUENTE)"
+        # Sin paréntesis: '(' es reservado en MarkdownV2 y Telegram rechaza
+        # el mensaje ("can't parse entities") si aparece sin escapar.
+        status = "CALCULADO CON LOS PRECIOS RECIBIDOS" if verified_discount else "REPORTADO POR LA FUENTE"
         lines.append(f"📉 *Descuento:* {discount}% {status}")
     else:
         # Sin precio anterior no hay porcentaje que mostrar: se dice así,
