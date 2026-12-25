@@ -1,10 +1,5 @@
 {
-  "google_search_until": 1798205931.5862396,
+  "google_search_until": 1798233324.3200114,
   "reason": "HTTP 429 rate limit",
-  "updated_at": "2026-12-25T07:38:51.586243+00:00",
-  "amazon": {
-    "reason": "PERIMETER_CHALLENGE",
-    "updated_at": "2026-12-25T07:40:47.137096+00:00",
-    "blocked_until": "2026-12-25T13:40:47.137096+00:00"
-  }
+  "updated_at": "2026-12-25T15:15:24.320014+00:00"
 }
