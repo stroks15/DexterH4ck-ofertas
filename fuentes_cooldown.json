@@ -3,8 +3,8 @@
   "reason": "HTTP 429 rate limit",
   "updated_at": "2026-12-26T13:53:32.089731+00:00",
   "amazon": {
-    "reason": "HTTP_503_SERVICE_UNAVAILABLE",
-    "updated_at": "2026-12-26T13:57:17.204679+00:00",
-    "blocked_until": "2026-12-26T14:27:17.204679+00:00"
+    "reason": "PERIMETER_CHALLENGE",
+    "updated_at": "2026-12-26T18:34:40.200863+00:00",
+    "blocked_until": "2026-12-27T00:34:40.200863+00:00"
   }
 }
